@@ -1,0 +1,25 @@
+<svg width="117" height="117" viewBox="0 0 117 117" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="posa_bg" x1="0" y1="0" x2="117" y2="117" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0D9488"/>
+      <stop offset="100%" stop-color="#0F766E"/>
+    </linearGradient>
+  </defs>
+  <rect width="117" height="117" rx="24" fill="url(#posa_bg)"/>
+  <!-- POS terminal body -->
+  <rect x="24" y="22" width="69" height="48" rx="10" fill="white"/>
+  <!-- Screen display -->
+  <rect x="31" y="29" width="55" height="22" rx="5" fill="#0F766E"/>
+  <!-- Display lines / receipt bars -->
+  <rect x="37" y="35" width="22" height="4" rx="2" fill="#99F6E4"/>
+  <rect x="37" y="42" width="14" height="3.5" rx="1.75" fill="#5EEAD4"/>
+  <circle cx="76" cy="40" r="5" fill="#2DD4BF"/>
+  <!-- Keypad dots -->
+  <circle cx="38" cy="59" r="3" fill="#0F766E"/>
+  <circle cx="51" cy="59" r="3" fill="#0F766E"/>
+  <circle cx="64" cy="59" r="3" fill="#0F766E"/>
+  <rect x="73" y="56" width="13" height="6" rx="3" fill="#0D9488"/>
+  <!-- Terminal stand & base -->
+  <path d="M51 70H66L70 84H47L51 70Z" fill="#CCFBF1"/>
+  <rect x="36" y="84" width="45" height="9" rx="4.5" fill="white"/>
+</svg>

@@ -378,3 +378,30 @@ def get_item_groups(pos_profile: str) -> list[str]:
     )
 
     return expand_item_groups(groups)
+
+
+def check_app_permission() -> bool:
+    """Return True if the current user can access POS Awesome from the v16 Apps screen."""
+    user = getattr(getattr(frappe, "session", None), "user", None)
+    if _is_guest_user(user):
+        return False
+
+    if user == "Administrator":
+        return True
+
+    allowed_roles = {
+        "System Manager",
+        "POS User",
+        "POS Manager",
+        "POS Awesome Supervisor",
+        "Sales User",
+        "Sales Manager",
+    }
+    user_roles = set(frappe.get_roles(user) or [])
+    if user_roles & allowed_roles:
+        return True
+
+    if frappe.db.exists("POS Profile User", {"user": user}):
+        return True
+
+    return bool(frappe.has_permission("POS Profile", "read"))

@@ -20,16 +20,26 @@ function getSubmitInvoiceCall(
 				? "posawesome.posawesome.api.quotations.submit_quotation"
 				: "posawesome.posawesome.api.invoices.submit_invoice";
 
-	const args = {
-		data,
-		invoice: invoiceDoc,
-		order: invoiceDoc,
-		submit_in_background:
-			posProfile.posa_allow_submissions_in_background_job,
-	};
+	const isOrderOrQuotation =
+		doctype === "Sales Order" || doctype === "Quotation";
+	const args: Record<string, any> = isOrderOrQuotation
+		? {
+				data,
+				order: invoiceDoc,
+				submit_in_background:
+					posProfile.posa_allow_submissions_in_background_job,
+			}
+		: {
+				data,
+				invoice: invoiceDoc,
+				submit_in_background:
+					posProfile.posa_allow_submissions_in_background_job,
+			};
 
 	return { method, args };
 }
+
+const SUBMIT_TIMEOUT_MS = 60_000;
 
 const invoiceService = {
 	submitInvoice(
@@ -44,7 +54,9 @@ const invoiceService = {
 			invoiceType,
 			posProfile,
 		);
-		return api.callEnvelope(method, args);
+		return api.callEnvelope(method, args, {
+			timeoutMs: SUBMIT_TIMEOUT_MS,
+		});
 	},
 
 	async submitInvoiceData(

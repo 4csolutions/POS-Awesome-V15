@@ -267,16 +267,184 @@ function normalizeBusinessFailure<T>(
 	});
 }
 
-function normalizeTransportFailure<T>(
+function stripHtmlTags(value: string): string {
+	if (typeof frappe !== "undefined" && typeof (frappe as any)?.utils?.strip_html === "function") {
+		return (frappe as any).utils.strip_html(value);
+	}
+	return value.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function parseJsonSafe(raw: unknown): any {
+	if (!raw) return null;
+	if (typeof raw === "object") return raw;
+	if (typeof raw !== "string") return null;
+	try {
+		return JSON.parse(raw);
+	} catch {
+		return null;
+	}
+}
+
+function extractFrappePayload(error: any, xhr?: any): any {
+	const candidate = error && typeof error === "object" ? error : null;
+	const sourceXhr = xhr || candidate?.xhr || candidate;
+	const fromXhr =
+		sourceXhr?.responseJSON ||
+		parseJsonSafe(sourceXhr?.responseText) ||
+		null;
+
+	if (fromXhr && typeof fromXhr === "object") {
+		return fromXhr;
+	}
+	if (
+		candidate &&
+		(candidate._server_messages ||
+			candidate.server_messages ||
+			candidate.exc ||
+			candidate.exc_type ||
+			candidate.exception ||
+			candidate._error_message)
+	) {
+		return candidate;
+	}
+	return null;
+}
+
+function extractFrappeExceptionMessage(payload: any): string | null {
+	const serverMsg = extractServerMessage(payload);
+	if (serverMsg) {
+		return stripHtmlTags(serverMsg);
+	}
+	if (typeof payload?._error_message === "string" && payload._error_message.trim()) {
+		return stripHtmlTags(payload._error_message);
+	}
+	if (typeof payload?.exception === "string" && payload.exception.trim()) {
+		const parts = payload.exception.split(":");
+		const tail = parts.length > 1 ? parts.slice(1).join(":").trim() : payload.exception.trim();
+		return stripHtmlTags(tail);
+	}
+	return null;
+}
+
+function normalizeFrappeFailure<T>(
 	error: any,
 	requestId: string,
+	xhr?: any,
+	textStatus?: string,
 ): ApiEnvelope<T> {
+	const payload = extractFrappePayload(error, xhr);
 	const status =
-		Number(error?.status || error?.httpStatus || error?.xhr?.status || 0) ||
-		null;
+		Number(
+			error?.status ||
+				error?.httpStatus ||
+				error?.xhr?.status ||
+				xhr?.status ||
+				0,
+		) || null;
+	const excType = String(payload?.exc_type || "").trim();
+	const exceptionStr = String(payload?.exception || payload?.exc || "").trim();
+	const combinedExc = `${excType} ${exceptionStr}`.toLowerCase();
+
+	// 1. Database deadlock / lock wait / query timeout — server is busy, NOT an internet outage.
+	if (
+		status === 508 ||
+		combinedExc.includes("querydeadlockerror") ||
+		combinedExc.includes("querytimeouterror") ||
+		combinedExc.includes("deadlock") ||
+		combinedExc.includes("record has changed since last read")
+	) {
+		return errorEnvelope<T>(requestId, getServerTime(payload || error), {
+			code: "SERVER_BUSY",
+			message:
+				extractFrappeExceptionMessage(payload) ||
+				"Server was busy due to a concurrent transaction. Please try submitting again.",
+			retryable: true,
+		});
+	}
+
+	// 2. Timestamp mismatch / HTTP 409 conflict — enables duplicate-submission auto-recovery.
+	if (
+		status === 409 ||
+		combinedExc.includes("timestampmismatcherror") ||
+		combinedExc.includes("document has been modified")
+	) {
+		const msg =
+			extractFrappeExceptionMessage(payload) ||
+			"Document was modified concurrently. Please verify invoice status.";
+		return errorEnvelope<T>(requestId, getServerTime(payload || error), {
+			code: "TIMESTAMP_MISMATCH",
+			message: msg,
+			retryable: false,
+		});
+	}
+
+	// 3. Permission / auth errors (HTTP 403 / 401).
+	if (
+		status === 403 ||
+		status === 401 ||
+		combinedExc.includes("permissionerror")
+	) {
+		const msg =
+			extractFrappeExceptionMessage(payload) ||
+			(status === 401
+				? "Your session has expired. Please log in again."
+				: "You do not have permission to submit this invoice.");
+		return errorEnvelope<T>(requestId, getServerTime(payload || error), {
+			code: status === 401 ? "AUTH_ERROR" : "PERMISSION_ERROR",
+			message: msg,
+			retryable: false,
+		});
+	}
+
+	// 4. Frappe HTTP 417 / 400 / 422 / business payload (_server_messages or ValidationError).
+	// Frappe's request.js passes parsed JSON with NO .status on HTTP 417, which previously
+	// fell into TRANSPORT_ERROR and falsely displayed "Connection problem while submitting invoice".
+	const hasFrappeAppPayload = Boolean(
+		payload &&
+			(payload._server_messages ||
+				payload.server_messages ||
+				payload._error_message ||
+				payload.exc_type ||
+				payload.exception ||
+				payload.exc),
+	);
+	if (
+		status === 417 ||
+		status === 400 ||
+		status === 422 ||
+		(hasFrappeAppPayload && (!status || status < 500))
+	) {
+		const extracted =
+			extractFrappeExceptionMessage(payload) ||
+			normalizeMessage(payload?.message, "Validation error while processing request");
+		const code = classifyBusinessCode(extracted, payload?.error_code);
+		return errorEnvelope<T>(requestId, getServerTime(payload || error), {
+			code: code === "BUSINESS_RULE" && excType.toLowerCase().includes("validation")
+				? "VALIDATION_ERROR"
+				: code,
+			message: extracted,
+			retryable: false,
+		});
+	}
+
+	// 5. Internal server error (HTTP 500) with a Python exception payload — surface real error.
+	if (status === 500 || (hasFrappeAppPayload && status && status >= 500)) {
+		const extracted =
+			extractFrappeExceptionMessage(payload) ||
+			"Internal server error while processing invoice. Check Error Log for details.";
+		return errorEnvelope<T>(requestId, getServerTime(payload || error), {
+			code: "SERVER_ERROR",
+			message: extracted,
+			retryable: false,
+		});
+	}
+
+	// 6. Genuine transport / gateway / offline errors (status 0, 408, 429, 502, 503, 504).
 	const statusText =
 		error?.statusText ||
 		error?.xhr?.statusText ||
+		xhr?.statusText ||
+		(textStatus && textStatus !== "error" ? textStatus : null) ||
 		error?.message ||
 		error?.responseJSON?.message;
 	const message = normalizeMessage(
@@ -284,7 +452,7 @@ function normalizeTransportFailure<T>(
 		status ? `HTTP ${status}` : "Network request failed",
 	);
 
-	return errorEnvelope<T>(requestId, getServerTime(error), {
+	return errorEnvelope<T>(requestId, getServerTime(error || xhr), {
 		code: status ? "HTTP_ERROR" : "TRANSPORT_ERROR",
 		message,
 		retryable: isRetryableTransportStatus(status),
@@ -360,7 +528,8 @@ const api = {
 			}, timeoutMs);
 
 			try {
-				frappe.call({
+				let jqxhr: any = null;
+				jqxhr = frappe.call({
 					method,
 					args: callArgs,
 					freeze: options.freeze || false,
@@ -401,11 +570,29 @@ const api = {
 						);
 					},
 					error: (error: any) => {
-						settle(normalizeTransportFailure<T>(error, requestId));
+						settle(
+							normalizeFrappeFailure<T>(error, requestId, jqxhr),
+						);
 					},
 				});
+
+				// Frappe's request.js exception_handlers (e.g. QueryDeadlockError,
+				// QueryTimeoutError) return early without invoking opts.error, which
+				// otherwise stalls this Promise until the 30s timeout fires.
+				if (jqxhr && typeof jqxhr.fail === "function") {
+					jqxhr.fail((xhr: any, textStatus: string) => {
+						settle(
+							normalizeFrappeFailure<T>(
+								xhr,
+								requestId,
+								xhr,
+								textStatus,
+							),
+						);
+					});
+				}
 			} catch (error) {
-				settle(normalizeTransportFailure<T>(error, requestId));
+				settle(normalizeFrappeFailure<T>(error, requestId));
 			}
 		});
 	},

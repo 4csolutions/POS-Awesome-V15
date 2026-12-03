@@ -81,7 +81,7 @@ frappe.pages["posapp"].on_page_load = async function (wrapper) {
 	const pageRef = (wrapper && wrapper.page) || page;
 
 	// Override Frappe router to let Vue Router handle internal POS routes without
-	// blocking unrelated Desk routes like /app/pos-profile or /app/pos-invoice.
+	// blocking unrelated Desk routes like /app/pos-profile or /desk/pos-profile.
 	if (!pageRef._original_route) {
 		const original_route = frappe.router.route;
 		frappe.router.route = async function () {
@@ -90,7 +90,11 @@ frappe.pages["posapp"].on_page_load = async function (wrapper) {
 				path === "/app/posapp" ||
 				path.startsWith("/app/posapp/") ||
 				path === "/app/pos" ||
-				path.startsWith("/app/pos/")
+				path.startsWith("/app/pos/") ||
+				path === "/desk/posapp" ||
+				path.startsWith("/desk/posapp/") ||
+				path === "/desk/pos" ||
+				path.startsWith("/desk/pos/")
 			) {
 				return;
 			}

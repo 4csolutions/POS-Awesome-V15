@@ -247,7 +247,39 @@ export function usePaymentSubmission(options: PaymentSubmissionOptions) {
 			};
 		}
 
-		if (code === "VALIDATION_ERROR" || code === "BUSINESS_RULE") {
+		if (code === "SERVER_BUSY") {
+			return {
+				title: __("Server busy — please retry submitting"),
+				detail: detail ? `${message}\n${detail}` : message,
+				color: "warning",
+			};
+		}
+
+		if (code === "PERMISSION_ERROR" || code === "AUTH_ERROR") {
+			return {
+				title:
+					code === "AUTH_ERROR"
+						? __("Session expired while submitting invoice")
+						: __("Permission denied while submitting invoice"),
+				detail: detail ? `${message}\n${detail}` : message,
+				color: "error",
+			};
+		}
+
+		if (code === "SERVER_ERROR") {
+			return {
+				title: __("Server error while submitting invoice"),
+				detail: detail ? `${message}\n${detail}` : message,
+				color: "error",
+			};
+		}
+
+		if (
+			code === "VALIDATION_ERROR" ||
+			code === "BUSINESS_RULE" ||
+			code === "INSUFFICIENT_STOCK" ||
+			code === "TIMESTAMP_MISMATCH"
+		) {
 			return {
 				title: __("Unable to submit invoice"),
 				detail: detail ? `${message}\n${detail}` : message,

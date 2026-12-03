@@ -1334,7 +1334,7 @@ def submit_invoice(invoice, data, submit_in_background=False):
 
     is_payment_entry = 0
     if data.get("redeemed_customer_credit"):
-        for row in data.get("customer_credit_dict"):
+        for row in data.get("customer_credit_dict") or []:
             if row["type"] == "Advance" and row["credit_to_redeem"]:
                 advance = frappe.db.get_value(
                     "Payment Entry",
