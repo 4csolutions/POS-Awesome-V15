@@ -101,10 +101,10 @@ const frappe = window.frappe;
 const toastStore = useToastStore();
 const invoiceStore = useInvoiceStore();
 const patientsStore = usePatientsStore();
-const { selectedPractitioner, isPractitionerLocked } = storeToRefs(patientsStore);
+const { selectedPatient: patientId, selectedPractitioner, isPractitionerLocked } =
+	storeToRefs(patientsStore);
 
 const customerComponent = ref(null);
-const patientId = ref(null);
 const fetchingMedications = ref(false);
 const showMedicationsDialog = ref(false);
 const isHealthcareInstalled = ref(false);
@@ -151,7 +151,7 @@ onMounted(() => {
 });
 
 const onPatientSelected = (val) => {
-	patientId.value = val;
+	patientsStore.setSelectedPatient(val || null);
 };
 
 const fetchMedicationRequests = () => {

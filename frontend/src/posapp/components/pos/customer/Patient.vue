@@ -79,10 +79,10 @@
 				<template #item="{ props, item }">
 					<v-list-item v-bind="props">
 						<v-list-item-subtitle v-if="item.raw.patient_name !== item.raw.name">
-							<div v-html="`ID: ${item.raw.name}`"></div>
+							<div>ID: {{ item.raw.name }}</div>
 						</v-list-item-subtitle>
 						<v-list-item-subtitle v-if="item.raw.mobile">
-							<div v-html="`Mobile No: ${item.raw.mobile}`"></div>
+							<div>Mobile No: {{ item.raw.mobile }}</div>
 						</v-list-item-subtitle>
 					</v-list-item>
 				</template>
@@ -217,7 +217,10 @@ export default {
 		let scrollContainer = null;
 
 		const __ = window.__ || ((text) => text);
-		const networkOnline = computed(() => navigator.onLine);
+		const networkOnline = ref(typeof navigator !== "undefined" ? navigator.onLine : true);
+		const updateOnlineStatus = () => {
+			networkOnline.value = typeof navigator !== "undefined" ? navigator.onLine : true;
+		};
 		const effectiveReadonly = computed(() => readonlyState.value);
 
 		const isPatientSearchLocked = computed(() => {
@@ -463,12 +466,16 @@ export default {
 		expose({ focusPatientSearch, selectFirstPatient });
 
 		onMounted(() => {
+			window.addEventListener("online", updateOnlineStatus);
+			window.addEventListener("offline", updateOnlineStatus);
 			if (props.pos_profile) {
 				patientsStore.get_patient_names();
 			}
 		});
 
 		onBeforeUnmount(() => {
+			window.removeEventListener("online", updateOnlineStatus);
+			window.removeEventListener("offline", updateOnlineStatus);
 			searchDebounce.cancel();
 			detachScrollListener();
 		});

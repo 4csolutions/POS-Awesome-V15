@@ -143,6 +143,11 @@ doc_events = {
     },
 }
 
+# Log retention defaults (managed via Frappe Log Settings)
+default_log_clearing_doctypes = {
+    "POS Invoice Submission Ledger": 30,
+}
+
 # Scheduled Tasks
 # ---------------
 
@@ -369,6 +374,9 @@ fixtures = [
                     "POS Settings-posa_dashboard_low_stock_alert_threshold",
                     "POS Invoice-posa_return_valid_upto",
                     "Sales Invoice-posa_return_valid_upto",
+                    "Sales Invoice-posa_client_request_id",
+                    "POS Invoice-posa_client_request_id",
+                    "Payment Entry-posa_client_request_id",
                     "User-posa_pos_pin",
                 ),
             ]

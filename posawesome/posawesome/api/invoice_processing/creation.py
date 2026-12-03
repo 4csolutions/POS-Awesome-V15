@@ -172,6 +172,27 @@ def _update_submission_ledger_by_name(ledger_name, state, **fields):
     return _update_submission_ledger(ledger_doc, state, **fields)
 
 
+def _serialize_payment_rows(payments):
+    serialized = []
+    for row in payments or []:
+        if hasattr(row, "as_dict"):
+            serialized.append(row.as_dict())
+        elif isinstance(row, dict):
+            serialized.append(dict(row))
+    return serialized
+
+
+def _serialize_payment_context(is_payment_entry, total_cash, cash_account, payments):
+    return _json_dumps(
+        {
+            "is_payment_entry": is_payment_entry,
+            "total_cash": total_cash,
+            "cash_account": cash_account,
+            "payments": _serialize_payment_rows(payments),
+        }
+    )
+
+
 def _update_submission_ledger(ledger_doc, state, **fields):
     if not ledger_doc:
         return None
@@ -179,6 +200,12 @@ def _update_submission_ledger(ledger_doc, state, **fields):
     for key, value in fields.items():
         if value is not None:
             setattr(ledger_doc, key, value)
+    if state == STATE_POST_SUBMIT_DONE:
+        # Completed ledger rows only serve idempotent replay (state + invoice_name);
+        # clearing payload blobs prevents unbounded LONGTEXT storage growth.
+        ledger_doc.invoice_payload = None
+        ledger_doc.request_data = None
+        ledger_doc.payment_context = None
     return _save_submission_ledger(ledger_doc)
 
 
@@ -197,6 +224,8 @@ def _get_or_create_submission_ledger(client_request_id, invoice, data, document_
     if existing:
         return existing
 
+    # Never store invoice_payload (unused write-only blob that bloated table >480 MB).
+    # Only persist request_data while post-submit payment work is pending.
     payload = {
         "doctype": LEDGER_DOCTYPE,
         "name": ledger_key,
@@ -206,8 +235,8 @@ def _get_or_create_submission_ledger(client_request_id, invoice, data, document_
         "pos_profile": scope.get("pos_profile"),
         "document_type": scope.get("document_type"),
         "state": STATE_RECEIVED,
-        "request_data": _json_dumps(data),
-        "invoice_payload": _json_dumps(invoice),
+        "request_data": _json_dumps(data) if _has_post_submit_payment_work(data) else None,
+        "invoice_payload": None,
     }
     try:
         ledger_doc = frappe.get_doc(payload)
@@ -908,9 +937,6 @@ def update_invoice(data, save=1):
 
     return_validity_enabled, default_validity_days = _get_return_validity_settings(pos_profile)
 
-    if data.get("posting_date"):
-        data["set_posting_time"] = 1
-
     invoice_doc = _get_mutable_invoice_doc(data, doctype)
     set_invoice_client_request_id(invoice_doc, client_request_id)
 
@@ -930,9 +956,9 @@ def update_invoice(data, save=1):
 
     _validate_return_window(invoice_doc, doctype, return_validity_enabled)
 
-    # Ensure customer exists before setting missing values
+    # Ensure customer exists before setting missing values (skip DB insert on dry-run)
     customer_name = invoice_doc.get("customer")
-    if customer_name and not frappe.db.exists("Customer", customer_name):
+    if save and customer_name and not frappe.db.exists("Customer", customer_name):
         try:
             cust = frappe.get_doc(
                 {
@@ -1242,17 +1268,23 @@ def submit_invoice(invoice, data, submit_in_background=False):
             except frappe.QueryDeadlockError:
                 if _attempt == 2:
                     raise
+                # MariaDB rolls back the entire transaction on deadlock, including
+                # any uncommitted ledger insert — rollback cleanly and re-acquire it.
+                if hasattr(frappe.db, "rollback"):
+                    frappe.db.rollback()
                 import random
                 import time
                 time.sleep(random.uniform(0.05, 0.2))
+                if client_request_id:
+                    ledger_doc = _get_or_create_submission_ledger(
+                        client_request_id, invoice, data, doctype
+                    )
         invoice_name = created.get("name")
         invoice_doc = frappe.get_doc(doctype, invoice_name)
     else:
         # Prevent TimestampMismatchError by relying on server-side timestamp
         if "modified" in invoice:
             del invoice["modified"]
-        if invoice.get("posting_date"):
-            invoice["set_posting_time"] = 1
         invoice_doc = _get_mutable_invoice_doc(invoice, doctype)
 
     if invoice.get("items") and len(invoice.get("items")) > 0 and len(invoice_doc.items) == 0:
@@ -1264,8 +1296,6 @@ def submit_invoice(invoice, data, submit_in_background=False):
             ledger_doc,
             STATE_DRAFT_CREATED,
             invoice_name=invoice_doc.name,
-            request_data=_json_dumps(data),
-            invoice_payload=_json_dumps(invoice),
         )
 
     _deduplicate_free_items(invoice_doc)
@@ -1373,22 +1403,21 @@ def submit_invoice(invoice, data, submit_in_background=False):
         invoice_doc.pos_profile,
         "posa_allow_submissions_in_background_job",
     )
-    if ledger_doc:
-        _update_submission_ledger(
-            ledger_doc,
-            STATE_DRAFT_CREATED,
-            invoice_name=invoice_doc.name,
-            payment_context=_json_dumps(
-                {
-                    "is_payment_entry": is_payment_entry,
-                    "total_cash": total_cash,
-                    "cash_account": cash_account,
-                    "payments": payments,
-                }
-            ),
-        )
+    has_post_submit_work = _has_post_submit_payment_work(data)
+    serialized_payment_context = (
+        _serialize_payment_context(is_payment_entry, total_cash, cash_account, payments)
+        if has_post_submit_work
+        else None
+    )
 
     if submit_in_background and allow_background_submit:
+        if ledger_doc and serialized_payment_context:
+            _update_submission_ledger(
+                ledger_doc,
+                STATE_DRAFT_CREATED,
+                invoice_name=invoice_doc.name,
+                payment_context=serialized_payment_context,
+            )
         enqueue(
             method=submit_in_background_job,
             queue="default",
@@ -1402,26 +1431,19 @@ def submit_invoice(invoice, data, submit_in_background=False):
                 "is_payment_entry": is_payment_entry,
                 "total_cash": total_cash,
                 "cash_account": cash_account,
-                "payments": payments,
+                "payments": _serialize_payment_rows(payments),
                 "user": getattr(getattr(frappe, "session", None), "user", None),
                 "ledger_name": ledger_doc.name if ledger_doc else None,
             },
         )
     else:
         _run_without_return_outstanding_prompts(invoice_doc, invoice_doc.submit)
-        if ledger_doc:
+        if ledger_doc and has_post_submit_work:
             _update_submission_ledger(
                 ledger_doc,
                 STATE_SUBMITTED,
                 invoice_name=invoice_doc.name,
-                payment_context=_json_dumps(
-                    {
-                        "is_payment_entry": is_payment_entry,
-                        "total_cash": total_cash,
-                        "cash_account": cash_account,
-                        "payments": payments,
-                    }
-                ),
+                payment_context=serialized_payment_context,
             )
         _process_post_submit_payments(
             invoice_doc,

@@ -769,7 +769,8 @@ function emitAddSelected() {
 const handleDialogSubmit = async ({ qty: selectedQty, batch_no }) => {
 	if (!selectedItemForDialog.value) return;
 
-	const item = selectedItemForDialog.value;
+	// Clone catalog item so to_set_batch_no does not persist across future selections
+	const item = { ...selectedItemForDialog.value };
 	const context = { ...dialogContext.value, qty: selectedQty };
 
 	if (batch_no) {

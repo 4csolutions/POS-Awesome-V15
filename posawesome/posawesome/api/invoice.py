@@ -18,15 +18,10 @@ SUBMISSION_LEDGER_DOCTYPE = "POS Invoice Submission Ledger"
 
 
 def validate(doc, method):
-    # Clear client request ID if it belongs to another document (e.g. during Cancel & Amend or Duplication)
-    if getattr(doc, "posa_client_request_id", None):
-        existing_name = frappe.db.get_value(
-            doc.doctype,
-            {"posa_client_request_id": doc.posa_client_request_id},
-            "name"
-        )
-        if existing_name and existing_name != doc.name:
-            doc.posa_client_request_id = None
+    # Clear client request ID only on Cancel & Amend so duplicate/concurrent
+    # submissions keep their unique idempotency protection intact.
+    if getattr(doc, "posa_client_request_id", None) and doc.is_new() and getattr(doc, "amended_from", None):
+        doc.posa_client_request_id = None
 
     validate_shift(doc)
     set_patient(doc)

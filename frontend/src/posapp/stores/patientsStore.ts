@@ -511,6 +511,31 @@ export const usePatientsStore = defineStore("patients", () => {
 				resetPagination();
 				await load_patient_names_internal();
 			} else {
+				// Even when total count matches, pull recently modified patients
+				// (e.g. edits to mobile/customer or 1 disabled + 1 added).
+				const syncSince = getPatientsLastSync();
+				if (syncSince) {
+					const updatedRows: Patient[] = await fetchPatientPage(
+						null,
+						syncSince,
+						PAGE_SIZE,
+					);
+					if (updatedRows.length) {
+						await setPatientStorage(updatedRows);
+						const startAfter =
+							updatedRows.length === PAGE_SIZE
+								? updatedRows[updatedRows.length - 1]?.name || null
+								: null;
+						if (startAfter) {
+							await backgroundLoadPatients(startAfter, syncSince);
+						} else {
+							setPatientsLastSync(new Date().toISOString());
+						}
+						await searchPatients(searchTerm.value);
+					} else {
+						setPatientsLastSync(new Date().toISOString());
+					}
+				}
 				if (patientsLoaded.value || localCount > 0) {
 					logFinalLoadedPatientCount();
 				}
@@ -682,7 +707,19 @@ export const usePatientsStore = defineStore("patients", () => {
 	async function findPatientByCustomer(customerName: string) {
 		if (!customerName) return null;
 		await ensureDatabase();
-		const patient = await db.table("patients").filter(p => p.customer === customerName).first();
+		try {
+			const indexed = await db
+				.table("patients")
+				.where("customer")
+				.equals(customerName)
+				.first();
+			if (indexed) {
+				return indexed;
+			}
+		} catch {
+			// Fallback to scan if IndexedDB schema has not upgraded yet
+		}
+		const patient = await db.table("patients").filter((p) => p.customer === customerName).first();
 		return patient || null;
 	}
 

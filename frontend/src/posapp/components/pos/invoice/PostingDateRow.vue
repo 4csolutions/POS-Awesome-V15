@@ -133,6 +133,7 @@
 import { ref, watch, computed } from "vue";
 import type { POSProfile } from "../../../types/models";
 import { usePatientsStore } from "../../../stores/patientsStore";
+import { isOffline } from "../../../../offline/index";
 
 interface Props {
 	pos_profile: POSProfile | Record<string, any>;
@@ -159,11 +160,13 @@ const internal_price_list = ref(props.priceList);
 const postingDatePicker = ref<any>(null);
 const patientsStore = usePatientsStore();
 const inpatientFlags = ref<{ is_patient_insured: number; custom_is_package: number } | null>(null);
+let inpatientFlagsRequestId = 0;
 
 watch(
 	() => patientsStore.selectedPatient,
 	async (patient) => {
-		if (!patient) {
+		const requestId = ++inpatientFlagsRequestId;
+		if (!patient || isOffline()) {
 			inpatientFlags.value = null;
 			return;
 		}
@@ -172,8 +175,10 @@ watch(
 				method: "posawesome.posawesome.api.patient.get_patient_inpatient_flags",
 				args: { patient },
 			});
+			if (requestId !== inpatientFlagsRequestId) return;
 			inpatientFlags.value = res?.message || null;
 		} catch {
+			if (requestId !== inpatientFlagsRequestId) return;
 			inpatientFlags.value = null;
 		}
 	},

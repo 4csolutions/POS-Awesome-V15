@@ -136,7 +136,7 @@ const props = defineProps({
 
 const emit = defineEmits(["update:modelValue", "submit"]);
 
-const __ = (window).__( (text) => text );
+const __ = window.__ || ((text) => text);
 const sharedBatchSerial = useBatchSerial();
 
 const formatDateDisplay = (date) => {

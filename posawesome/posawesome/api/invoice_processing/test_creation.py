@@ -2034,6 +2034,125 @@ class TestInvoiceIdempotency(unittest.TestCase):
         self.assertEqual(ledger_doc.state, "FAILED")
         self.assertIn("post submit failed", ledger_doc.error_message)
 
+    def test_submission_ledger_skips_invoice_payload_and_clears_blobs_on_post_submit_done(self):
+        ledger_doc = FakeDoc(
+            doctype="POS Invoice Submission Ledger",
+            name="ledger-trim-001",
+            ledger_key="ledger-trim-001",
+            client_request_id="req-trim-001",
+            company="Pharmacy Co",
+            pos_profile="Pharmacy POS",
+            document_type="Sales Invoice",
+            state="RECEIVED",
+            request_data='{"paid_change": 10}',
+            invoice_payload='{"items": []}',
+            payment_context='{"total_cash": 10}',
+        )
+        ledger_doc.save = lambda ignore_permissions=False: ledger_doc
+
+        self.creation._update_submission_ledger(
+            ledger_doc,
+            self.creation.STATE_POST_SUBMIT_DONE,
+            invoice_name="SINV-TRIM-0001",
+        )
+
+        self.assertEqual(ledger_doc.state, "POST_SUBMIT_DONE")
+        self.assertIsNone(ledger_doc.invoice_payload)
+        self.assertIsNone(ledger_doc.request_data)
+        self.assertIsNone(ledger_doc.payment_context)
+
+    def test_get_or_create_submission_ledger_never_stores_invoice_payload(self):
+        captured = {}
+
+        def fake_get_doc(payload):
+            captured.update(payload)
+            doc = FakeDoc(**payload)
+            doc.is_new = lambda: True
+            doc.insert = lambda ignore_permissions=False: doc
+            return doc
+
+        self.creation.frappe.db.get_value = lambda *args, **kwargs: None
+        self.creation.frappe.get_doc = fake_get_doc
+
+        self.creation._get_or_create_submission_ledger(
+            "req-no-payload-001",
+            {"company": "Pharmacy Co", "pos_profile": "Pharmacy POS", "items": [{"item_code": "MED-1"}]},
+            {"total_change": 0},
+            "Sales Invoice",
+        )
+
+        self.assertIsNone(captured.get("invoice_payload"))
+        self.assertIsNone(captured.get("request_data"))
+
+    def test_serialize_payment_context_converts_payment_docs_to_dicts(self):
+        payment_row = FakeDoc(mode_of_payment="Cash", amount=100.0, account="Cash - PC")
+        raw = self.creation._serialize_payment_context(
+            is_payment_entry=0,
+            total_cash=100.0,
+            cash_account={"account": "Cash - PC"},
+            payments=[payment_row],
+        )
+        parsed = json.loads(raw)
+        self.assertEqual(parsed["payments"][0]["mode_of_payment"], "Cash")
+        self.assertEqual(parsed["payments"][0]["amount"], 100.0)
+
+    def test_update_invoice_does_not_force_set_posting_time_for_same_day_invoice(self):
+        self.creation = _load_module()
+        today = self.creation.nowdate()
+        captured_payload = {}
+
+        invoice_doc = FakeDoc(
+            doctype="Sales Invoice",
+            name="ACC-SINV-TODAY-0001",
+            pos_profile="Main POS",
+            company="Test Company",
+            currency="USD",
+            posting_date=today,
+            set_posting_time=0,
+            is_return=0,
+            return_against=None,
+            items=[],
+            payments=[],
+            taxes=[],
+            flags=types.SimpleNamespace(ignore_pricing_rule=False, ignore_permissions=False),
+            total=100.0,
+            net_total=100.0,
+            grand_total=100.0,
+            rounded_total=100.0,
+            discount_amount=0,
+            paid_amount=0,
+            base_paid_amount=0,
+            conversion_rate=1,
+            plc_conversion_rate=1,
+            price_list_currency="USD",
+        )
+
+        def fake_get_mutable(data, doctype):
+            captured_payload.update(data)
+            return invoice_doc
+
+        self.creation._get_mutable_invoice_doc = fake_get_mutable
+        self.creation.frappe.db.get_value = lambda *args, **kwargs: 0
+        self.creation.frappe.db.exists = lambda *args, **kwargs: True
+        self.creation._save_draft_with_latest_timestamp = lambda doc: doc
+
+        self.creation.update_invoice(
+            json.dumps(
+                {
+                    "doctype": "Sales Invoice",
+                    "pos_profile": "Main POS",
+                    "company": "Test Company",
+                    "customer": "CUST-0001",
+                    "currency": "USD",
+                    "posting_date": today,
+                    "items": [],
+                }
+            ),
+            save=0,
+        )
+
+        self.assertFalse(captured_payload.get("set_posting_time"))
+
 
 if __name__ == "__main__":
     unittest.main()

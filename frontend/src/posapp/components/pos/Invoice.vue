@@ -54,9 +54,12 @@
 								:pos_profile="pos_profile"
 								:posting_date_display="posting_date_display"
 								:customer_balance="customer_balance"
+								:customer_balance_currency="customer_balance_currency"
+								:balance_loading="customer_balance_loading"
 								:price-list="selected_price_list"
 								:price-lists="price_lists"
 								:formatCurrency="formatCurrency"
+								:currencySymbol="currencySymbol"
 								@update:posting_date_display="
 									(val) => {
 										posting_date_display = val;

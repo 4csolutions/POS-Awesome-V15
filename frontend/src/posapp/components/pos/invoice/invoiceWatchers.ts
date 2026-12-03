@@ -128,8 +128,12 @@ const invoiceWatchers: Record<string, unknown> & ThisType<InvoiceWatchersVm> = {
 				return;
 			}
 
-			// Try to find a patient linked to the new customer
+			// Try to find a patient linked to the new customer (guard against stale async resolution)
+			const requestedCustomer = newValue;
 			patientsStore.findPatientByCustomer(newValue as string).then((patient) => {
+				if (this.customer !== requestedCustomer) {
+					return;
+				}
 				if (patient) {
 					patientsStore.setSelectedPatient(patient.name);
 					patientsStore.setPatientInfo(patient);

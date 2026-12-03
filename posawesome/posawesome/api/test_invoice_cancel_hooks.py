@@ -156,6 +156,35 @@ class TestInvoiceCancelHooks(unittest.TestCase):
             source,
         )
 
+    def test_validate_clears_client_request_id_only_on_amend(self):
+        _install_invoice_api_stubs()
+        invoice_api = _load_invoice_api_module()
+        invoice_api.validate_shift = lambda doc: None
+        invoice_api.set_patient = lambda doc: None
+        invoice_api.auto_set_delivery_charges = lambda doc: None
+        invoice_api.calc_delivery_charges = lambda doc: None
+        invoice_api.apply_tax_inclusive = lambda doc: None
+
+        amended_doc = SimpleNamespace(
+            doctype="Sales Invoice",
+            name="SINV-0001-1",
+            posa_client_request_id="req-123",
+            amended_from="SINV-0001",
+            is_new=lambda: True,
+        )
+        invoice_api.validate(amended_doc, None)
+        self.assertIsNone(amended_doc.posa_client_request_id)
+
+        duplicate_doc = SimpleNamespace(
+            doctype="Sales Invoice",
+            name="SINV-0002",
+            posa_client_request_id="req-123",
+            amended_from=None,
+            is_new=lambda: True,
+        )
+        invoice_api.validate(duplicate_doc, None)
+        self.assertEqual(duplicate_doc.posa_client_request_id, "req-123")
+
 
 if __name__ == "__main__":
     unittest.main()

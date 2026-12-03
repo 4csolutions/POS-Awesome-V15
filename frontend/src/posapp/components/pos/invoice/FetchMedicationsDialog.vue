@@ -169,8 +169,9 @@
 </template>
 
 <script setup>
-import { ref, watch, computed } from "vue";
+import { ref, watch, computed, onBeforeUnmount } from "vue";
 import { useBatchSerial } from "../../../composables/pos/shared/useBatchSerial";
+import { useToastStore } from "../../../stores/toastStore.js";
 
 const props = defineProps({
 	modelValue: {
@@ -190,7 +191,8 @@ const props = defineProps({
 const emit = defineEmits(["update:modelValue", "add-medications"]);
 
 const frappe = window.frappe;
-const toastStore = window.pinia?.state?.value?.toastStore || { show: () => {} };
+const flt = window.flt || ((val) => Number(val) || 0);
+const toastStore = useToastStore();
 
 const dialog = computed({
 	get: () => props.modelValue,
@@ -216,6 +218,13 @@ const searchingEditItems = ref(false);
 
 let searchTimer = null;
 let editSearchTimer = null;
+let addSearchReqId = 0;
+let editSearchReqId = 0;
+
+onBeforeUnmount(() => {
+	clearTimeout(searchTimer);
+	clearTimeout(editSearchTimer);
+});
 
 const searchPosItems = async (query) => {
 	if (!query || query.trim().length < 2) return [];
@@ -232,6 +241,7 @@ const searchPosItems = async (query) => {
 
 const onSearchItems = (val) => {
 	clearTimeout(searchTimer);
+	const reqId = ++addSearchReqId;
 	if (!val || val.trim().length < 2) {
 		searchItemResults.value = [];
 		return;
@@ -239,11 +249,16 @@ const onSearchItems = (val) => {
 	searchTimer = setTimeout(async () => {
 		searchingItems.value = true;
 		try {
-			searchItemResults.value = await searchPosItems(val);
+			const results = await searchPosItems(val);
+			if (reqId === addSearchReqId) {
+				searchItemResults.value = results;
+			}
 		} catch (e) {
 			console.error("Error searching items", e);
 		} finally {
-			searchingItems.value = false;
+			if (reqId === addSearchReqId) {
+				searchingItems.value = false;
+			}
 		}
 	}, 250);
 };
@@ -277,6 +292,7 @@ const startEditRow = (row) => {
 
 const onSearchEditItems = (val) => {
 	clearTimeout(editSearchTimer);
+	const reqId = ++editSearchReqId;
 	if (!val || val.trim().length < 2) {
 		editSearchResults.value = [];
 		return;
@@ -284,11 +300,16 @@ const onSearchEditItems = (val) => {
 	editSearchTimer = setTimeout(async () => {
 		searchingEditItems.value = true;
 		try {
-			editSearchResults.value = await searchPosItems(val);
+			const results = await searchPosItems(val);
+			if (reqId === editSearchReqId) {
+				editSearchResults.value = results;
+			}
 		} catch (e) {
 			console.error("Error searching alternative items", e);
 		} finally {
-			searchingEditItems.value = false;
+			if (reqId === editSearchReqId) {
+				searchingEditItems.value = false;
+			}
 		}
 	}, 250);
 };
