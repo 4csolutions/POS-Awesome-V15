@@ -876,6 +876,130 @@ def _run_without_return_outstanding_prompts(invoice_doc, operation):
             ]
 
 
+def _reconcile_medication_request_quantities(invoice_doc):
+    """Ensure Medication Request references never exceed total_dispensable_quantity.
+
+    Frappe Healthcare's Sales Invoice on_submit hook rejects any invoice where
+    sum(item.qty) for a linked Medication Request pushes qty_invoiced above
+    total_dispensable_quantity. When a pharmacist legitimately increases qty
+    above the prescribed amount (or splits/adds extra units), keep up to the
+    remaining billable quantity linked to the Medication Request and split any
+    excess quantity onto an unlinked line so the invoice submits cleanly while
+    marking the Medication Request fully invoiced.
+    """
+    if not invoice_doc or cint(invoice_doc.get("is_return")):
+        return
+
+    items = list(invoice_doc.get("items") or [])
+    mr_names = sorted(
+        {
+            item.get("reference_dn")
+            for item in items
+            if item.get("reference_dt") == "Medication Request"
+            and item.get("reference_dn")
+            and flt(item.get("qty")) > 0
+        }
+    )
+    if not mr_names:
+        return
+
+    if not frappe.db.exists("DocType", "Medication Request"):
+        return
+
+    mr_rows = frappe.get_all(
+        "Medication Request",
+        filters={"name": ["in", mr_names]},
+        fields=["name", "total_dispensable_quantity", "qty_invoiced"],
+        limit_page_length=0,
+    )
+    remaining = {
+        row.get("name"): max(
+            flt(row.get("total_dispensable_quantity")) - flt(row.get("qty_invoiced")),
+            0.0,
+        )
+        for row in (mr_rows or [])
+    }
+
+    split_performed = False
+    for item in items:
+        if item.get("reference_dt") != "Medication Request" or not item.get("reference_dn"):
+            continue
+
+        qty = flt(item.get("qty"))
+        if qty <= 0:
+            continue
+
+        mr_name = item.get("reference_dn")
+        available = remaining.get(mr_name, 0.0)
+
+        if qty <= available + 1e-9:
+            remaining[mr_name] = max(available - qty, 0.0)
+            continue
+
+        if available <= 1e-9:
+            item.reference_dt = None
+            item.reference_dn = None
+            continue
+
+        excess_qty = flt(qty - available)
+        conversion_factor = flt(item.get("conversion_factor") or 1) or 1.0
+        rate = flt(item.get("rate"))
+        base_rate = flt(item.get("base_rate") or rate)
+
+        excess_payload = item.as_dict() if hasattr(item, "as_dict") else dict(item)
+        for meta_key in (
+            "name",
+            "idx",
+            "parent",
+            "parenttype",
+            "parentfield",
+            "doctype",
+            "creation",
+            "modified",
+            "modified_by",
+            "owner",
+            "serial_and_batch_bundle",
+        ):
+            excess_payload.pop(meta_key, None)
+
+        excess_payload["qty"] = excess_qty
+        excess_payload["stock_qty"] = excess_qty * conversion_factor
+        excess_payload["amount"] = excess_qty * rate
+        excess_payload["base_amount"] = excess_qty * base_rate
+        excess_payload["reference_dt"] = None
+        excess_payload["reference_dn"] = None
+        if hasattr(frappe, "generate_hash"):
+            excess_payload["posa_row_id"] = frappe.generate_hash(length=12)
+
+        raw_serials = item.get("serial_no")
+        if isinstance(raw_serials, str) and raw_serials.strip():
+            serial_list = [s.strip() for s in raw_serials.splitlines() if s.strip()]
+            keep_count = int(available)
+            if len(serial_list) > keep_count:
+                item.serial_no = "\n".join(serial_list[:keep_count])
+                excess_payload["serial_no"] = "\n".join(serial_list[keep_count:])
+            else:
+                excess_payload["serial_no"] = None
+
+        item.qty = available
+        item.stock_qty = available * conversion_factor
+        item.amount = available * rate
+        item.base_amount = available * base_rate
+        if hasattr(item, "serial_and_batch_bundle"):
+            item.serial_and_batch_bundle = None
+
+        if callable(getattr(invoice_doc, "append", None)):
+            invoice_doc.append("items", excess_payload)
+        elif hasattr(invoice_doc, "items") and isinstance(invoice_doc.items, list):
+            invoice_doc.items.append(excess_payload)
+
+        remaining[mr_name] = 0.0
+        split_performed = True
+
+    if split_performed and hasattr(invoice_doc, "calculate_taxes_and_totals"):
+        invoice_doc.calculate_taxes_and_totals()
+
+
 def _guard_return_cash_refund(invoice_doc):
     """Block a cash refund larger than what was actually paid on the original.
 
@@ -1372,6 +1496,8 @@ def submit_invoice(invoice, data, submit_in_background=False):
 
     _auto_set_return_batches(invoice_doc)
 
+    _reconcile_medication_request_quantities(invoice_doc)
+
     # if frappe.get_value("POS Profile", invoice_doc.pos_profile, "posa_auto_set_batch"):
     #     set_batch_nos(invoice_doc, "warehouse", throw=True)
     set_batch_nos_for_bundels(invoice_doc, "warehouse", throw=True)
@@ -1508,6 +1634,7 @@ def submit_in_background_job(kwargs):
 
         _apply_invoice_gift_card_settlement(invoice_doc, data)
         _normalize_return_payment_rows(invoice_doc, invoice_doc.get("conversion_rate") or 1)
+        _reconcile_medication_request_quantities(invoice_doc)
 
         invoice_doc = _save_draft_with_latest_timestamp(invoice_doc)
         _normalize_return_payment_rows(invoice_doc, invoice_doc.get("conversion_rate") or 1)

@@ -2153,6 +2153,135 @@ class TestInvoiceIdempotency(unittest.TestCase):
 
         self.assertFalse(captured_payload.get("set_posting_time"))
 
+    def test_reconcile_medication_request_splits_excess_qty_and_preserves_reduced_qty(self):
+        self.creation = _load_module()
+        recalculated = []
+
+        self.creation.frappe.db.exists = lambda dt, name: dt == "DocType" and name == "Medication Request"
+        self.creation.frappe.get_all = lambda doctype, **kwargs: [
+            {"name": "MR-001", "total_dispensable_quantity": 30.0, "qty_invoiced": 0.0},
+            {"name": "MR-002", "total_dispensable_quantity": 20.0, "qty_invoiced": 0.0},
+        ]
+        self.creation.frappe.generate_hash = lambda length=12: "splitrow1234"[:length]
+
+        invoice_doc = FakeDoc(
+            doctype="Sales Invoice",
+            is_return=0,
+            items=[
+                # Increased qty: prescribed 30, pharmacist dispenses 60
+                FakeDoc(
+                    item_code="ATORVA-20",
+                    batch_no="B-01",
+                    qty=60.0,
+                    stock_qty=60.0,
+                    conversion_factor=1.0,
+                    rate=10.0,
+                    base_rate=10.0,
+                    amount=600.0,
+                    base_amount=600.0,
+                    reference_dt="Medication Request",
+                    reference_dn="MR-001",
+                ),
+                # Reduced qty: prescribed 20, pharmacist dispenses 10
+                FakeDoc(
+                    item_code="PARA-500",
+                    batch_no="B-02",
+                    qty=10.0,
+                    stock_qty=10.0,
+                    conversion_factor=1.0,
+                    rate=5.0,
+                    base_rate=5.0,
+                    amount=50.0,
+                    base_amount=50.0,
+                    reference_dt="Medication Request",
+                    reference_dn="MR-002",
+                ),
+            ],
+        )
+        invoice_doc.calculate_taxes_and_totals = lambda: recalculated.append(True)
+
+        self.creation._reconcile_medication_request_quantities(invoice_doc)
+
+        self.assertEqual(len(invoice_doc.items), 3)
+        # Linked portion capped at 30
+        self.assertEqual(invoice_doc.items[0].qty, 30.0)
+        self.assertEqual(invoice_doc.items[0].reference_dt, "Medication Request")
+        self.assertEqual(invoice_doc.items[0].reference_dn, "MR-001")
+        self.assertEqual(invoice_doc.items[0].amount, 300.0)
+        # Reduced qty row untouched
+        self.assertEqual(invoice_doc.items[1].qty, 10.0)
+        self.assertEqual(invoice_doc.items[1].reference_dn, "MR-002")
+        # Excess 30 split into unlinked row with same batch & rate
+        self.assertEqual(invoice_doc.items[2].item_code, "ATORVA-20")
+        self.assertEqual(invoice_doc.items[2].batch_no, "B-01")
+        self.assertEqual(invoice_doc.items[2].qty, 30.0)
+        self.assertEqual(invoice_doc.items[2].amount, 300.0)
+        self.assertIsNone(invoice_doc.items[2].reference_dt)
+        self.assertIsNone(invoice_doc.items[2].reference_dn)
+        self.assertTrue(recalculated)
+
+    def test_reconcile_medication_request_handles_multi_batch_and_zero_remaining(self):
+        self.creation = _load_module()
+
+        self.creation.frappe.db.exists = lambda dt, name: dt == "DocType" and name == "Medication Request"
+        self.creation.frappe.get_all = lambda doctype, **kwargs: [
+            {"name": "MR-003", "total_dispensable_quantity": 30.0, "qty_invoiced": 0.0},
+            {"name": "MR-004", "total_dispensable_quantity": 10.0, "qty_invoiced": 10.0},
+        ]
+        self.creation.frappe.generate_hash = lambda length=12: "splitrow5678"[:length]
+
+        invoice_doc = FakeDoc(
+            doctype="Sales Invoice",
+            is_return=0,
+            items=[
+                FakeDoc(
+                    item_code="MED-X",
+                    batch_no="B-1",
+                    qty=20.0,
+                    conversion_factor=1.0,
+                    rate=10.0,
+                    base_rate=10.0,
+                    reference_dt="Medication Request",
+                    reference_dn="MR-003",
+                ),
+                FakeDoc(
+                    item_code="MED-X",
+                    batch_no="B-2",
+                    qty=25.0,
+                    conversion_factor=1.0,
+                    rate=10.0,
+                    base_rate=10.0,
+                    reference_dt="Medication Request",
+                    reference_dn="MR-003",
+                ),
+                FakeDoc(
+                    item_code="MED-Y",
+                    batch_no="B-3",
+                    qty=5.0,
+                    conversion_factor=1.0,
+                    rate=8.0,
+                    base_rate=8.0,
+                    reference_dt="Medication Request",
+                    reference_dn="MR-004",
+                ),
+            ],
+        )
+
+        self.creation._reconcile_medication_request_quantities(invoice_doc)
+
+        # Total linked to MR-003 must be 20 + 10 = 30; excess 15 unlinked
+        linked_mr3 = sum(
+            i.qty for i in invoice_doc.items if i.get("reference_dn") == "MR-003"
+        )
+        total_med_x = sum(i.qty for i in invoice_doc.items if i.item_code == "MED-X")
+        self.assertEqual(linked_mr3, 30.0)
+        self.assertEqual(total_med_x, 45.0)
+        # MR-004 already had 0 remaining -> unlinked cleanly without splitting
+        med_y_rows = [i for i in invoice_doc.items if i.item_code == "MED-Y"]
+        self.assertEqual(len(med_y_rows), 1)
+        self.assertIsNone(med_y_rows[0].reference_dt)
+        self.assertIsNone(med_y_rows[0].reference_dn)
+
 
 if __name__ == "__main__":
     unittest.main()

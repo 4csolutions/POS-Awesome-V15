@@ -159,6 +159,7 @@ def get_patient_medications(patient, pos_profile, encounter=None):
             "medication",
             "medication_item",
             "quantity",
+            "total_dispensable_quantity",
             "qty_invoiced",
             "dosage",
             "period",
@@ -171,7 +172,13 @@ def get_patient_medications(patient, pos_profile, encounter=None):
     item_rows = []
     medication_names = []
     for req in requests:
-        qty_to_bill = flt(req.quantity) - flt(req.qty_invoiced)
+        dispensable = (
+            req.get("total_dispensable_quantity")
+            if isinstance(req, dict)
+            else getattr(req, "total_dispensable_quantity", None)
+        )
+        prescribed_total = flt(dispensable) or flt(req.quantity)
+        qty_to_bill = prescribed_total - flt(req.qty_invoiced)
         if qty_to_bill <= 0:
             continue
         if req.medication:
@@ -181,6 +188,7 @@ def get_patient_medications(patient, pos_profile, encounter=None):
                 "item_code": req.medication_item,
                 "medication": req.medication,
                 "qty": qty_to_bill,
+                "max_billable_qty": max(flt(dispensable) - flt(req.qty_invoiced), 0.0),
                 "dosage": req.dosage,
                 "period": req.period,
                 "reference_dt": "Medication Request",
